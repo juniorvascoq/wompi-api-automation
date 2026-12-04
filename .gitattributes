@@ -1,0 +1,4 @@
+# Normaliza finales de línea al clonar en cualquier SO.
+# El wrapper de Gradle (gradlew) exige LF; los .bat van en CRLF.
+gradlew text eol=lf
+*.bat text eol=crlf

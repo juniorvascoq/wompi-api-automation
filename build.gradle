@@ -1,0 +1,143 @@
+plugins {
+    id 'java'
+    id 'net.serenity-bdd.serenity-gradle-plugin' version '4.2.1'
+}
+
+group = 'com.wompi.automation'
+version = '1.0.0-SNAPSHOT'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+// Codificación UTF-8 explícita en compilación: los literales con tildes del
+// código y los .feature/.properties en UTF-8 deben compilarse igual en
+// cualquier SO (javac usa el charset de plataforma si no se fija).
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+repositories {
+    mavenCentral()
+}
+
+ext {
+    serenityVersion = '4.2.1'
+    junitJupiterVersion = '5.10.2'
+    // Serenity 4.2.1 resuelve Cucumber a 7.18.1: se declara explícito para
+    // que la versión del motor sea reproducible y no dependa del bump transitivo.
+    cucumberVersion = '7.18.1'
+    slf4jVersion = '2.0.13'
+}
+
+dependencies {
+    implementation 'io.github.cdimascio:dotenv-java:3.0.0'
+
+    testImplementation "net.serenity-bdd:serenity-core:${serenityVersion}"
+    testImplementation "net.serenity-bdd:serenity-cucumber:${serenityVersion}"
+    testImplementation "net.serenity-bdd:serenity-screenplay:${serenityVersion}"
+    testImplementation "net.serenity-bdd:serenity-rest-assured:${serenityVersion}"
+
+    testImplementation platform("org.junit:junit-bom:${junitJupiterVersion}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.junit.platform:junit-platform-suite'
+    testImplementation "io.cucumber:cucumber-junit-platform-engine:${cucumberVersion}"
+
+    testImplementation 'org.assertj:assertj-core:3.26.3'
+
+    // Proveedor SLF4J para logs limpios en los workers de test.
+    // El árbol de dependencias trae solo slf4j-api (2.0.13) sin binding,
+    // lo que imprimía "No SLF4J providers were found". Se fija la misma
+    // versión del API y va en testRuntimeOnly para no acoplar el compile.
+    testRuntimeOnly "org.slf4j:slf4j-simple:${slf4jVersion}"
+
+    // JUnit 4 solo en runtime: SerenityReporter lo necesita
+    // (org.junit.runners.ParentRunner) en la ruta de Scenario Outline.
+    // Sin vintage-engine: no altera el descubrimiento JUnit Platform.
+    testRuntimeOnly 'junit:junit:4.13.2'
+}
+
+// Etiquetas para filtrado nativo JUnit Platform (se resuelve antes del bloque test).
+// Uso: -Ptags=happyPath  (varias con coma = OR, el '@' es opcional).
+// Se usa el filtrado NATIVO de JUnit Platform en lugar de 'cucumber.filter.tags':
+// así los escenarios excluidos ni siquiera entran al árbol de resultados
+// (con cucumber.filter.tags el motor Cucumber los reporta como "skipped/ignored",
+// inflando el conteo y ensuciando la ventana Run de IntelliJ).
+def etiquetasFiltro = ((findProperty('tags') ?: '').toString().replace('@', '').trim())
+
+test {
+    // UTF-8 explícito también en los workers de test (lectura de .feature/.properties y literales).
+    systemProperty 'file.encoding', 'UTF-8'
+    useJUnitPlatform {
+        if (!etiquetasFiltro.isBlank()) {
+            String[] lista = etiquetasFiltro.split(',').collect { it.trim() }.findAll { !it.isBlank() } as String[]
+            if (lista.length > 0) {
+                includeTags(lista)
+            }
+        }
+    }
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+    }
+}
+
+serenity {
+    reports = ['single-page-html']
+}
+
+gradle.startParameter.continueOnFailure = true
+test.finalizedBy(aggregate)
+
+// Corrección de tildes en el reporte: Serenity 4.2.1 genera la tabla Examples
+// con doble escape HTML. Su Formatter.plainHtmlCompatible ya convierte
+// á→&aacute; (commons-lang3) y la plantilla default.ftl lo vuelve a escapar con
+// <#outputformat 'HTML'>, dejando "inv&amp;aacute;lida" visible en el HTML.
+// Como las plantillas vienen empaquetadas en el jar sin override soportado,
+// se corrige la salida generada: "&amp;<entidad>;" solo puede provenir de una
+// doble escapada, nunca de texto legítimo del proyecto (verificado por grep).
+// Si Serenity lo corrige aguas arriba, el patrón no aparece y la tarea es no-op.
+tasks.register('fixReportEncoding') {
+    group = 'verification'
+    description = 'Revierte entidades doblemente escapadas (&amp;aacute; → &aacute;) en el HTML de Serenity.'
+    onlyIf { file('target/site/serenity').exists() }
+    doLast {
+        def patron = java.util.regex.Pattern.compile(
+                '&amp;(aacute|eacute|iacute|oacute|uacute|ntilde|Aacute|Eacute|Iacute|Oacute|Uacute|Ntilde|uuml|Uuml|iexcl|iquest|lt|gt|quot|#\\d+|#x[0-9A-Fa-f]+;)')
+        int corregidos = 0
+        int archivos = 0
+        fileTree('target/site/serenity') { include '*.html' }.each { f ->
+            String html = f.getText('UTF-8')
+            def matcher = patron.matcher(html)
+            StringBuffer sb = new StringBuffer()
+            boolean cambio = false
+            while (matcher.find()) {
+                matcher.appendReplacement(sb, '&' + matcher.group(1))
+                cambio = true
+            }
+            matcher.appendTail(sb)
+            if (cambio) {
+                f.write(sb.toString(), 'UTF-8')
+                corregidos++
+            }
+            archivos++
+        }
+        logger.lifecycle("fixReportEncoding: ${corregidos} archivo(s) corregidos de ${archivos} revisados.")
+    }
+}
+aggregate.finalizedBy(fixReportEncoding)
+
+// Limpieza de reportes previos: Serenity/Cucumber escriben en target/ (fuera de build/).
+tasks.register('cleanReports', Delete) {
+    group = 'verification'
+    description = 'Elimina reportes previos de Serenity/Cucumber (directorio target/).'
+    delete 'target'
+}
+
+// Limpieza total antes de una ejecución: build/ (Gradle) + target/ (reportes).
+tasks.register('cleanAll') {
+    group = 'verification'
+    description = 'Limpieza total (build/ + target/) antes de ejecutar las pruebas.'
+    dependsOn 'clean', 'cleanReports'
+}
