@@ -221,7 +221,7 @@ Tags: `@alternatePath`. Los 5 rechazos de creación viven en un único
 ## 7. Ejecución local (resumen)
 
 ```bash
-git clone <URL_DEL_REPOSITORIO>
+git clone https://github.com/juniorvascoq/wompi-api-automation.git
 cd wompi-api-automation
 Copy-Item .env.example .env   # PowerShell (o cp .env.example .env)
 # editar .env con sus 5 llaves Sandbox
